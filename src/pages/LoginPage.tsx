@@ -1,8 +1,8 @@
 import { useSignInWithUsernamePassword } from "@convex-dev/auth/methods/username-password/react";
 import { useConvex, useConvexAuth, useQuery } from "convex/react";
-import { Eye, EyeOff, Loader2, LogIn } from "lucide-react";
+import { CalendarDays, Eye, EyeOff, Loader2, LogIn } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api } from "../../convex/_generated/api";
 import { defaultRouteForRole } from "../components/ProtectedRoute";
 import type { UserRole } from "../components/StatusBadge";
@@ -16,6 +16,13 @@ export function LoginPage() {
     isAuthenticated ? {} : "skip",
   );
 
+  const [searchParams] = useSearchParams();
+  const rawNext = searchParams.get("next");
+  const safeNext =
+    rawNext && rawNext.startsWith("/") && !rawNext.startsWith("//")
+      ? rawNext
+      : null;
+
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -24,7 +31,10 @@ export function LoginPage() {
 
   if (isAuthenticated && currentUser) {
     return (
-      <Navigate to={defaultRouteForRole(currentUser.role as UserRole)} replace />
+      <Navigate
+        to={safeNext ?? defaultRouteForRole(currentUser.role as UserRole)}
+        replace
+      />
     );
   }
 
@@ -176,7 +186,7 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-6 border-t border-slate-100 pt-5 text-center">
+          <div className="mt-6 space-y-3 border-t border-slate-100 pt-5 text-center">
             <p className="text-sm text-slate-600">
               New to the court?{" "}
               <Link
@@ -186,6 +196,13 @@ export function LoginPage() {
                 Register as a Member
               </Link>
             </p>
+            <Link
+              to="/book"
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 text-sm font-semibold text-emerald-800 transition hover:bg-emerald-100/70"
+            >
+              <CalendarDays className="h-4 w-4" />
+              Book a Court (Public · Php 450/hr)
+            </Link>
           </div>
         </div>
       </div>

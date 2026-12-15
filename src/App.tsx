@@ -9,6 +9,7 @@ import {
 import type { UserRole } from "./components/StatusBadge";
 import { AdminAccountsPage } from "./pages/AdminAccountsPage";
 import { BenefitsManagePage } from "./pages/BenefitsManagePage";
+import { BookingPage } from "./pages/BookingPage";
 import { LoginPage } from "./pages/LoginPage";
 import { ManagerQueuePage } from "./pages/ManagerQueuePage";
 import { MemberCardPage } from "./pages/MemberCardPage";
@@ -38,6 +39,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/" element={<HomeRedirect />} />
+      <Route path="/book" element={<BookingPage />} />
       <Route path="/login" element={<LoginPage />} />
       <Route path="/register" element={<RegisterPage />} />
 

@@ -21,7 +21,7 @@ This document is the detailed handoff and technical reference for **Kolpi** (`ko
 | --- | --- | --- |
 | **Frontend** | React 19, TypeScript 7, Vite 6 | SPA built with `tsc -b && vite build` |
 | **Routing** | `react-router-dom` v7 | `BrowserRouter` with role-guarded routes |
-| **Styling & UI** | Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react` | Mobile-first layout, bottom tab bar on mobile/tablet, top pill nav on desktop (`lg:`) |
+| **Styling & UI** | Tailwind CSS v4 (`@tailwindcss/vite`), `lucide-react`, `motion`, Kokonut UI (`SlotPicker`) | Mobile-first layout, bottom tab bar on mobile/tablet, top pill nav on desktop (`lg:`), `@/` path alias + `cn()` |
 | **QR Codes** | `qrcode.react` (`QRCodeSVG`) | Generates `kolpi:member:<memberCode>` QR passes |
 | **Backend & DB** | Convex (`convex` ~1.48) | Real-time reactive queries, mutations, and typed schema |
 | **Authentication** | `@convex-dev/auth` v2.1 + `@auth/core` | Component-based username/password auth (`auth`, `authPassword`, `authUsername`) |
@@ -39,6 +39,7 @@ kolpi/
 │   └── ARCHITECTURE.md              # This file: architecture, schema, API, features, and planned work
 ├── index.html                       # App shell HTML, PWA meta tags, theme color (#065f46)
 ├── package.json                     # Dependencies and npm scripts (dev, build, preview)
+├── components.json                  # shadcn / @kokonutui registry & path alias config
 ├── vercel.json                      # Catch-all SPA rewrite to /index.html
 ├── vite.config.ts                   # Vite + React + Tailwind v4 plugin config
 ├── public/
@@ -62,6 +63,8 @@ kolpi/
     ├── App.tsx                      # Route table and HomeRedirect based on auth/role
     ├── index.css                    # Tailwind v4 import, Inter font stack, iOS safe-area helpers (.safe-pt, .safe-pb)
     ├── components/
+    │   ├── kokonutui/
+    │   │   └── slot-picker.tsx      # Adapted Kokonut UI SlotPicker for hourly 8 AM–11 PM court slots
     │   ├── AppShell.tsx             # Responsive header, desktop nav, mobile bottom tab bar, live pending badge, Sign Out
     │   ├── ProtectedRoute.tsx       # Auth & role route guard, LoadingScreen, defaultRouteForRole()
     │   ├── MemberPassCard.tsx       # Digital membership card, QR code, copy ID, fullscreen QR modal, status banners
@@ -69,9 +72,12 @@ kolpi/
     │   └── StatusBadge.tsx          # UserRole/UserStatus types + RoleBadge & StatusBadge pills
     ├── lib/
     │   ├── benefitIcons.ts          # Maps 6 schema icon keys to Lucide icons & selector metadata
-    │   └── format.ts                # QR payload formatter, date/datetime formatters, ConvexError message extractor
+    │   ├── booking.ts               # Court booking domain logic: courts, 8 AM–11 PM hourly rules, pricing, overlap validation, localStorage
+    │   ├── format.ts                # QR payload formatter, date/datetime formatters, ConvexError message extractor
+    │   └── utils.ts                 # cn() Tailwind class merging helper (clsx + tailwind-merge)
     └── pages/
-        ├── LoginPage.tsx            # Sign in with username or email + password
+        ├── BookingPage.tsx          # Public court booking (/book) for Court 1 & Court 2 (members Php 400/hr, non-members Php 450/hr)
+        ├── LoginPage.tsx            # Sign in with username or email + password (supports ?next= redirect)
         ├── RegisterPage.tsx         # Self-registration form + included member perks preview
         ├── MemberCardPage.tsx       # Authenticated user's pass (/card) + benefits list
         ├── ManagerQueuePage.tsx     # Member approval queue (/manager) with status tabs, search, approve/decline/revoke
@@ -118,6 +124,7 @@ Three roles (`member`, `manager`, `admin`) and three statuses (`pending`, `appro
 | Route | Allowed Roles | Default Landing For | Component |
 | --- | --- | --- | --- |
 | `/` | Public / Redirect | Redirects to `/login` or role default | `HomeRedirect` (`src/App.tsx`) |
+| `/book` | Public (guests & signed-in users) | — | `BookingPage` |
 | `/login` | Public | Unauthenticated users | `LoginPage` |
 | `/register` | Public | New player sign-ups | `RegisterPage` |
 | `/card` | Any authenticated user | `member` | `MemberCardPage` |
@@ -242,8 +249,14 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
   - **Create Account**: Visual role selector (`Member`, `Manager`, `Admin`) + profile & initial password fields. Admin-created accounts are immediately `approved`, assigned a unique `PB-XXXXXX` ID, and confirmed via a summary banner.
   - **All Accounts**: Club-wide user directory with role filter pills (`All`, `Members`, `Managers`, `Admins`) + counts and instant search across name, `@username`, email, phone, and `memberCode`.
 
-### 7.6 Responsive Navigation & PWA Setup
-- `AppShell` renders role-appropriate links (`Accounts` for admin, `Approvals` + `Benefits` for manager/admin, `My Pass` for all roles) as top navigation pills on desktop (`lg:`) and a fixed bottom tab bar with iOS safe-area insets on mobile/tablet.
+### 7.6 Public Court Booking (`/book`)
+- Publicly accessible to both guests and signed-in users; authenticated users view it inside `AppShell` while guests get a matching public header with Sign In (`/login?next=/book`) and Register links.
+- Supports **Court 1** and **Court 2**, bookable in whole-hour increments (`1 hr`, `2 hrs`, `3 hrs`, `4 hrs`) from **8:00 AM to 11:00 PM** across a 7-day rolling window using an adapted Kokonut UI `SlotPicker` (`src/components/kokonutui/slot-picker.tsx`).
+- **Tiered Hourly Pricing**: Approved signed-in accounts automatically receive the **Php 400/hr** member rate with pre-filled profile details; guests and pending/rejected accounts pay the **Php 450/hr** non-member rate.
+- Pure scheduling, overlap validation, past-hour cutoff, and pricing logic live in `src/lib/booking.ts` (currently persisted in browser `localStorage` for UI & logic validation before Convex backend integration).
+
+### 7.7 Responsive Navigation & PWA Setup
+- `AppShell` renders role-appropriate links (`Accounts` for admin, `Approvals` + `Benefits` for manager/admin, `Book` + `My Pass` for all roles) as top navigation pills on desktop (`lg:`) and a fixed bottom tab bar with iOS safe-area insets on mobile/tablet.
 - Configured with `public/manifest.webmanifest` (`display: "standalone"`, `theme_color: "#065f46"`) and iOS web-app meta tags in `index.html`.
 
 ---
@@ -257,6 +270,7 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
 - **Client-side collection filtering**: `api.manager.listMembers` and `api.admin.listAllUsers` use `.collect()` and filter search queries in the browser, which is fine for small club rosters but should move to paginated/indexed server queries if the roster grows large.
 
 ### Planned Features
+- **Convex Court Booking Backend & Management**: Persist `/book` reservations in a Convex `bookings` table with server-side overlap prevention, real-time multi-device availability, member booking history, and manager cancellation/check-in controls.
 - **QR Scanner & Desk Check-In Workflow**: Allow court managers/admins to scan `kolpi:member:<memberCode>` QR passes directly in-app to verify approval status and log court check-ins.
 - **Digital Loyalty Stamp Tracking**: Track member visits in Convex to power the *Loyalty Stamp Card* perk (e.g., 10 check-ins unlock 1 free open-play session) and display stamp progress on `/card`.
 - **Account Self-Service (Password & Profile)**: Expose `changePassword` in the UI, add admin/self password reset, and allow users to edit profile fields (full name, phone, email) safely while keeping auth indexes synchronized.

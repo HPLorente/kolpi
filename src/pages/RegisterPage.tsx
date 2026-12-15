@@ -328,7 +328,7 @@ export function RegisterPage() {
             </button>
           </form>
 
-          <div className="mt-6 border-t border-slate-100 pt-5 text-center">
+          <div className="mt-6 space-y-2 border-t border-slate-100 pt-5 text-center">
             <p className="text-sm text-slate-600">
               Already registered?{" "}
               <Link
@@ -336,6 +336,15 @@ export function RegisterPage() {
                 className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline"
               >
                 Sign In
+              </Link>
+            </p>
+            <p className="text-xs text-slate-500">
+              Want to reserve right away?{" "}
+              <Link
+                to="/book"
+                className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline"
+              >
+                Book a Court as Guest
               </Link>
             </p>
           </div>
