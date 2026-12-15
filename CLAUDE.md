@@ -11,3 +11,7 @@ Convex agent skills for common tasks can be installed by running
 `npx convex ai-files install`.
 
 <!-- convex-ai-end -->
+
+---
+
+For project commands, invariants, verification rules, and documentation pointers, read `@AGENTS.md` (and `docs/ARCHITECTURE.md` for full architecture, schema, features, and planned work).
