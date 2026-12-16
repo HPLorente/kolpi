@@ -22,6 +22,31 @@ export const benefitIconValidator = v.union(
   v.literal("clock"),
 );
 
+export const courtSlugValidator = v.union(
+  v.literal("court-1"),
+  v.literal("court-2"),
+);
+
+export const bookingPricingTierValidator = v.union(
+  v.literal("member"),
+  v.literal("non-member"),
+);
+
+export const bookingStatusValidator = v.union(
+  v.literal("pending_payment"),
+  v.literal("confirmed"),
+  v.literal("cancelled"),
+  v.literal("expired"),
+);
+
+export const paymentStatusValidator = v.union(
+  v.literal("unpaid"),
+  v.literal("pending"),
+  v.literal("paid"),
+  v.literal("failed"),
+  v.literal("refunded"),
+);
+
 export default defineSchema({
   users: defineTable({
     fullName: v.string(),
@@ -55,4 +80,57 @@ export default defineSchema({
   })
     .index("by_sortOrder", ["sortOrder"])
     .index("by_isActive_and_sortOrder", ["isActive", "sortOrder"]),
+
+  courts: defineTable({
+    slug: courtSlugValidator,
+    name: v.string(),
+    subtitle: v.string(),
+    surface: v.string(),
+    openMinutes: v.number(), // 480 (8:00 AM)
+    closeMinutes: v.number(), // 1380 (11:00 PM)
+    memberHourlyRate: v.number(), // 400 PHP
+    nonMemberHourlyRate: v.number(), // 450 PHP
+    isActive: v.boolean(),
+    sortOrder: v.number(),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_slug", ["slug"])
+    .index("by_isActive_and_sortOrder", ["isActive", "sortOrder"]),
+
+  bookings: defineTable({
+    bookingCode: v.string(), // Unique ref e.g. "BK-7K3M9Q"
+    courtId: v.id("courts"),
+    courtSlug: courtSlugValidator,
+    courtName: v.string(),
+    date: v.string(), // YYYY-MM-DD (Asia/Manila UTC+8)
+    startMinutes: v.number(), // 480..1320 (multiple of 60)
+    endMinutes: v.number(), // 540..1380 (multiple of 60)
+    durationMinutes: v.number(), // 60 | 120 | 180 | 240
+    userId: v.optional(v.id("users")),
+    bookerName: v.string(),
+    bookerPhone: v.string(),
+    bookerEmail: v.optional(v.string()),
+    memberCode: v.optional(v.string()),
+    pricingTier: bookingPricingTierValidator,
+    ratePerHour: v.number(),
+    totalAmount: v.number(),
+    currency: v.literal("PHP"),
+    status: bookingStatusValidator,
+    paymentStatus: paymentStatusValidator,
+    paymentMethod: v.optional(v.string()),
+    paymentProvider: v.optional(v.string()),
+    paymentReference: v.optional(v.string()),
+    holdExpiresAt: v.optional(v.number()),
+    paidAt: v.optional(v.number()),
+    cancelledAt: v.optional(v.number()),
+    cancelledBy: v.optional(v.id("users")),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_bookingCode", ["bookingCode"])
+    .index("by_courtId_and_date", ["courtId", "date"])
+    .index("by_date_and_startMinutes", ["date", "startMinutes"])
+    .index("by_userId_and_date", ["userId", "date"])
+    .index("by_status_and_date", ["status", "date"]),
 });

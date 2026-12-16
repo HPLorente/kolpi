@@ -37,6 +37,9 @@ npx convex run seed:createInitialAdmin '{"fullName":"Court Admin","username":"ad
 
 # Optional: seed the 4 starter member benefits (also available via UI on /benefits)
 npx convex run benefits:seedStarterBenefitsInternal '{}'
+
+# Optional: seed Court 1 and Court 2 (also auto-seeded on first booking)
+npx convex run bookings:seedDefaultCourtsInternal '{}'
 ```
 
 ## Verification & Deployment
@@ -56,6 +59,7 @@ npx convex run benefits:seedStarterBenefitsInternal '{}'
 5. **Password policy:** Minimum password length is `10` (`MIN_PASSWORD_LENGTH = 10` in `convex/admin.ts` and `convex/seed.ts`, mirrored in client forms).
 6. **Benefit icons sync:** Adding/removing benefit icons requires updating both `benefitIconValidator` in `convex/schema.ts` and `BENEFIT_ICON_OPTIONS` / `ICON_MAP` in `src/lib/benefitIcons.ts`.
 7. **Error handling:** Throw `ConvexError` with user-friendly messages from Convex handlers and unwrap them on the client via `extractErrorMessage()` in `src/lib/format.ts`.
+8. **Server-side booking pricing & privacy:** `api.bookings.createBooking` must ALWAYS derive caller identity (`getAuthUserId(ctx)`), approved-member pricing (`Php 400/hr` iff `caller.status === "approved"`, else `Php 450/hr`), total amount, Asia/Manila UTC+8 past-hour cutoff, and overlap checks server-side. Public `api.bookings.listAvailability` must NEVER expose other players' PII (`bookerName`, `bookerPhone`, `bookerEmail`).
 
 ## Keeping Documentation Updated
 

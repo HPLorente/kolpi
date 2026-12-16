@@ -11,6 +11,8 @@
 import type * as admin from "../admin.js";
 import type * as auth from "../auth.js";
 import type * as benefits from "../benefits.js";
+import type * as bookings from "../bookings.js";
+import type * as lib_bookingCode from "../lib/bookingCode.js";
 import type * as lib_memberCode from "../lib/memberCode.js";
 import type * as manager from "../manager.js";
 import type * as seed from "../seed.js";
@@ -26,6 +28,8 @@ declare const fullApi: ApiFromModules<{
   admin: typeof admin;
   auth: typeof auth;
   benefits: typeof benefits;
+  bookings: typeof bookings;
+  "lib/bookingCode": typeof lib_bookingCode;
   "lib/memberCode": typeof lib_memberCode;
   manager: typeof manager;
   seed: typeof seed;

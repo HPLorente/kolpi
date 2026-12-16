@@ -49,13 +49,15 @@ kolpi/
 │   ├── convex.config.ts             # Registers @convex-dev/auth, authPassword, authUsername components
 │   ├── auth.config.ts               # Convex auth provider config (convexAuthProvider)
 │   ├── auth.ts                      # Exports signOut, refreshSession, isAuthenticated, signUp/signIn/changePassword
-│   ├── schema.ts                    # Tables (users, memberBenefits), validators, and indexes
+│   ├── schema.ts                    # Tables (users, memberBenefits, courts, bookings), validators, and indexes
 │   ├── users.ts                     # Auth user-creation callback, registration availability/profile, getCurrentUser, login resolver
 │   ├── manager.ts                   # Manager/Admin member listing, approveMember, rejectMember
 │   ├── admin.ts                     # Admin-only listAllUsers and createUserAccount
 │   ├── benefits.ts                  # Active/all benefit queries, CRUD, toggle, reorder, starter benefit seeding
+│   ├── bookings.ts                  # Public court listing/availability, guest & member booking creation, my bookings, staff view, cancel, court seeding
 │   ├── seed.ts                      # CLI-only internal mutation to bootstrap the first Admin account
 │   ├── lib/
+│   │   ├── bookingCode.ts           # Unique BK-XXXXXX code generator + Asia/Manila (UTC+8) clock & date helpers
 │   │   └── memberCode.ts            # Unique PB-XXXXXX code generator + username/email normalization
 │   └── _generated/                  # Convex generated types, API, server helpers, and AI guidelines
 └── src/
@@ -72,7 +74,7 @@ kolpi/
     │   └── StatusBadge.tsx          # UserRole/UserStatus types + RoleBadge & StatusBadge pills
     ├── lib/
     │   ├── benefitIcons.ts          # Maps 6 schema icon keys to Lucide icons & selector metadata
-    │   ├── booking.ts               # Court booking domain logic: courts, 8 AM–11 PM hourly rules, pricing, overlap validation, localStorage
+    │   ├── booking.ts               # Court booking helpers: SlotDay/busy math, pricing preview, formatting, guest session receipts
     │   ├── format.ts                # QR payload formatter, date/datetime formatters, ConvexError message extractor
     │   └── utils.ts                 # cn() Tailwind class merging helper (clsx + tailwind-merge)
     └── pages/
@@ -180,6 +182,49 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
 
 **Indexes**: `by_sortOrder` (`[sortOrder]`), `by_isActive_and_sortOrder` (`[isActive, sortOrder]`).
 
+### `courts` Table
+Stores bookable club courts, daily operating hours, and hourly rates.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `slug` | `"court-1" \| "court-2"` | Stable court identifier (`courtSlugValidator`) |
+| `name` | `string` | Display name (`"Court 1"`, `"Court 2"`) |
+| `subtitle` | `string` | Court description |
+| `surface` | `string` | Court surface label |
+| `openMinutes` | `number` | Opening time in minutes from midnight (`480` = 8:00 AM) |
+| `closeMinutes` | `number` | Closing time in minutes from midnight (`1380` = 11:00 PM) |
+| `memberHourlyRate` | `number` | Approved member hourly rate (`400` PHP) |
+| `nonMemberHourlyRate` | `number` | Non-member / guest hourly rate (`450` PHP) |
+| `isActive` | `boolean` | Controls bookability |
+| `sortOrder` | `number` | Ascending display order |
+| `createdAt` / `updatedAt` | `number` | Timestamps (ms) |
+
+**Indexes**: `by_slug` (`[slug]`), `by_isActive_and_sortOrder` (`[isActive, sortOrder]`).
+
+### `bookings` Table
+Stores guest and member court reservations with server-computed pricing and payment-gateway-ready lifecycle fields.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `bookingCode` | `string` | Unique server-generated reference (`BK-XXXXXX`) |
+| `courtId` | `id("courts")` | Linked `courts` document ID |
+| `courtSlug` / `courtName` | `string` | Denormalized court slug and name snapshot |
+| `date` | `string` | Club local date `"YYYY-MM-DD"` (Asia/Manila UTC+8) |
+| `startMinutes` / `endMinutes` | `number` | Whole-hour start (`480`–`1320`) and end (`540`–`1380`) |
+| `durationMinutes` | `number` | `60 \| 120 \| 180 \| 240` |
+| `userId` | `optional(id("users"))` | Linked `users._id` for signed-in users; omitted for guests |
+| `bookerName` / `bookerPhone` / `bookerEmail` | `string` / `optional(string)` | Contact snapshot from `users` or guest form |
+| `memberCode` | `optional(string)` | `PB-XXXXXX` snapshot for approved member bookings |
+| `pricingTier` | `"member" \| "non-member"` | Server-computed rate tier (`bookingPricingTierValidator`) |
+| `ratePerHour` / `totalAmount` / `currency` | `number` / `"PHP"` | Server-computed pricing snapshot |
+| `status` | `"pending_payment" \| "confirmed" \| "cancelled" \| "expired"` | Lifecycle status (`confirmed` directly for now) |
+| `paymentStatus` | `"unpaid" \| "pending" \| "paid" \| "failed" \| "refunded"` | Payment status (`unpaid` now; ready for online gateway) |
+| `paymentMethod` / `paymentProvider` / `paymentReference` / `holdExpiresAt` / `paidAt` | `optional(...)` | Payment metadata (`pay_at_court` now; gateway fields reserved) |
+| `cancelledAt` / `cancelledBy` | `optional(number)` / `optional(id("users"))` | Soft-cancellation audit metadata |
+| `createdAt` / `updatedAt` | `number` | Timestamps (ms) |
+
+**Indexes**: `by_bookingCode` (`[bookingCode]`), `by_courtId_and_date` (`[courtId, date]`), `by_date_and_startMinutes` (`[date, startMinutes]`), `by_userId_and_date` (`[userId, date]`), `by_status_and_date` (`[status, date]`).
+
 ---
 
 ## 6. Convex Backend API Reference
@@ -206,6 +251,13 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
 | `benefits` | `deleteBenefit` | `mutation` | Approved Manager/Admin | Permanently deletes a benefit |
 | `benefits` | `seedStarterBenefits` | `mutation` | Approved Manager/Admin | Inserts 4 default pickleball perks if `memberBenefits` is empty |
 | `benefits` | `seedStarterBenefitsInternal` | `internalMutation` | CLI only | CLI equivalent for seeding the 4 starter benefits |
+| `bookings` | `listCourts` | `query` | Public | Lists active courts ordered by `sortOrder` (falls back to default Court 1 & Court 2 until seeded) |
+| `bookings` | `listAvailability` | `query` | Public | Privacy-safe busy intervals for a date range (max 14 days); marks caller's own slots without exposing other players' PII |
+| `bookings` | `listMyBookings` | `query` | Authenticated | Lists the currently signed-in user's reservations |
+| `bookings` | `listBookingsByDate` | `query` | Approved Manager/Admin | Lists all bookings for a date with full player contact details and payment/status info |
+| `bookings` | `createBooking` | `mutation` | Public (guests & signed-in) | Validates hourly bounds/overlap in Manila UTC+8, computes Php 400/450 pricing server-side, stores confirmed/unpaid booking |
+| `bookings` | `cancelBooking` | `mutation` | Owner or Approved Manager/Admin | Soft-cancels an active reservation (`status: "cancelled"`), immediately releasing the slot |
+| `bookings` | `seedDefaultCourtsInternal` | `internalMutation` | CLI only | Idempotently seeds `Court 1` and `Court 2` in `courts` |
 | `seed` | `createInitialAdmin` | `internalMutation` | CLI only | Bootstraps the first approved `admin` account (fails if one already exists) |
 
 ---
@@ -251,9 +303,10 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
 
 ### 7.6 Public Court Booking (`/book`)
 - Publicly accessible to both guests and signed-in users; authenticated users view it inside `AppShell` while guests get a matching public header with Sign In (`/login?next=/book`) and Register links.
+- Backed by Convex (`courts` and `bookings` tables) with real-time slot availability (`api.bookings.listAvailability`), transactional overlap prevention, and Asia/Manila (UTC+8) server-side past-hour enforcement.
 - Supports **Court 1** and **Court 2**, bookable in whole-hour increments (`1 hr`, `2 hrs`, `3 hrs`, `4 hrs`) from **8:00 AM to 11:00 PM** across a 7-day rolling window using an adapted Kokonut UI `SlotPicker` (`src/components/kokonutui/slot-picker.tsx`).
-- **Tiered Hourly Pricing**: Approved signed-in accounts automatically receive the **Php 400/hr** member rate with pre-filled profile details; guests and pending/rejected accounts pay the **Php 450/hr** non-member rate.
-- Pure scheduling, overlap validation, past-hour cutoff, and pricing logic live in `src/lib/booking.ts` (currently persisted in browser `localStorage` for UI & logic validation before Convex backend integration).
+- **Server-Enforced Tiered Pricing**: Approved signed-in accounts automatically receive the **Php 400/hr** member rate with pre-filled profile details linked via `userId`; guests and pending/rejected accounts pay the **Php 450/hr** non-member rate.
+- **Role-Aware Reservations Panel**: Approved Managers/Admins see full daily bookings across both courts with staff cancel; signed-in members see and can cancel their own reservations; public guests see privacy-safe `"Booked"` availability and their current-session confirmation receipts (`BK-XXXXXX`).
 
 ### 7.7 Responsive Navigation & PWA Setup
 - `AppShell` renders role-appropriate links (`Accounts` for admin, `Approvals` + `Benefits` for manager/admin, `Book` + `My Pass` for all roles) as top navigation pills on desktop (`lg:`) and a fixed bottom tab bar with iOS safe-area insets on mobile/tablet.
@@ -270,7 +323,7 @@ Stores configurable club perks displayed on `/card` and previewed on `/register`
 - **Client-side collection filtering**: `api.manager.listMembers` and `api.admin.listAllUsers` use `.collect()` and filter search queries in the browser, which is fine for small club rosters but should move to paginated/indexed server queries if the roster grows large.
 
 ### Planned Features
-- **Convex Court Booking Backend & Management**: Persist `/book` reservations in a Convex `bookings` table with server-side overlap prevention, real-time multi-device availability, member booking history, and manager cancellation/check-in controls.
+- **Online Payment Gateway for Court Bookings**: Integrate a Philippine payment gateway (e.g., PayMongo / Maya / GCash / Card) into the existing `bookings` lifecycle (`pending_payment` with `holdExpiresAt` slot hold → webhook confirmation to `confirmed` / `paid` with `paymentProvider`, `paymentReference`, and `paidAt`).
 - **QR Scanner & Desk Check-In Workflow**: Allow court managers/admins to scan `kolpi:member:<memberCode>` QR passes directly in-app to verify approval status and log court check-ins.
 - **Digital Loyalty Stamp Tracking**: Track member visits in Convex to power the *Loyalty Stamp Card* perk (e.g., 10 check-ins unlock 1 free open-play session) and display stamp progress on `/card`.
 - **Account Self-Service (Password & Profile)**: Expose `changePassword` in the UI, add admin/self password reset, and allow users to edit profile fields (full name, phone, email) safely while keeping auth indexes synchronized.
