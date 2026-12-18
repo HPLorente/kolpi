@@ -1,6 +1,7 @@
 import { useAuthActions } from "@convex-dev/auth/react";
 import { useQuery } from "convex/react";
 import {
+  CalendarDays,
   ClipboardCheck,
   CreditCard,
   Gift,
@@ -58,6 +59,11 @@ export function AppShell({
       icon: Gift,
     });
   }
+  navItems.push({
+    to: "/book",
+    label: canManage ? "Desk" : "Book",
+    icon: CalendarDays,
+  });
   navItems.push({ to: "/card", label: "My Pass", icon: CreditCard });
 
   const handleSignOut = async () => {
