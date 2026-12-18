@@ -59,7 +59,11 @@ export function AppShell({
       icon: Gift,
     });
   }
-  navItems.push({ to: "/book", label: "Book", icon: CalendarDays });
+  navItems.push({
+    to: "/book",
+    label: canManage ? "Desk" : "Book",
+    icon: CalendarDays,
+  });
   navItems.push({ to: "/card", label: "My Pass", icon: CreditCard });
 
   const handleSignOut = async () => {

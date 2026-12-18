@@ -46,19 +46,22 @@ kolpi/
 │   ├── icon.svg                     # Club icon / PWA maskable icon
 │   └── manifest.webmanifest         # Standalone PWA manifest ("Kolpi Court")
 ├── convex/
-│   ├── convex.config.ts             # Registers @convex-dev/auth, authPassword, authUsername components
+│   ├── convex.config.ts             # Registers @convex-dev/auth (+ password/username), @convex-dev/rate-limiter, @convex-dev/resend & typed env
 │   ├── auth.config.ts               # Convex auth provider config (convexAuthProvider)
 │   ├── auth.ts                      # Exports signOut, refreshSession, isAuthenticated, signUp/signIn/changePassword
-│   ├── schema.ts                    # Tables (users, memberBenefits, courts, bookings), validators, and indexes
+│   ├── schema.ts                    # Tables (users, memberBenefits, courts, bookings, courtBlocks), validators, and indexes
 │   ├── users.ts                     # Auth user-creation callback, registration availability/profile, getCurrentUser, login resolver
 │   ├── manager.ts                   # Manager/Admin member listing, approveMember, rejectMember
 │   ├── admin.ts                     # Admin-only listAllUsers and createUserAccount
 │   ├── benefits.ts                  # Active/all benefit queries, CRUD, toggle, reorder, starter benefit seeding
-│   ├── bookings.ts                  # Public court listing/availability, guest & member booking creation, my bookings, staff view, cancel, court seeding
+│   ├── bookings.ts                  # Courts, availability (with blocks), guest/member/staff booking, lookup, payment/check-in, cancel, Resend receipts
+│   ├── courtBlocks.ts               # Manager/Admin single-date & weekly recurring court blocks (Open Play, maintenance, tournaments)
 │   ├── seed.ts                      # CLI-only internal mutation to bootstrap the first Admin account
 │   ├── lib/
-│   │   ├── bookingCode.ts           # Unique BK-XXXXXX code generator + Asia/Manila (UTC+8) clock & date helpers
-│   │   └── memberCode.ts            # Unique PB-XXXXXX code generator + username/email normalization
+│   │   ├── bookingCode.ts           # BK-XXXXXX generator, phone normalization, Manila UTC+8 clock, 2h cutoff, block matching
+│   │   ├── memberCode.ts            # Unique PB-XXXXXX code generator + username/email normalization
+│   │   ├── rateLimit.ts             # @convex-dev/rate-limiter config for guest bookings & booking lookups
+│   │   └── receiptEmail.ts          # HTML/text receipt builder + @convex-dev/resend durable sender
 │   └── _generated/                  # Convex generated types, API, server helpers, and AI guidelines
 └── src/
     ├── main.tsx                     # Root mount: ConvexAuthProvider + BrowserRouter
@@ -66,8 +69,10 @@ kolpi/
     ├── index.css                    # Tailwind v4 import, Inter font stack, iOS safe-area helpers (.safe-pt, .safe-pb)
     ├── components/
     │   ├── kokonutui/
-    │   │   └── slot-picker.tsx      # Adapted Kokonut UI SlotPicker for hourly 8 AM–11 PM court slots
+    │   │   └── slot-picker.tsx      # Adapted Kokonut UI SlotPicker (hourly 8 AM–11 PM, 2-week switcher, Club Block styling)
     │   ├── AppShell.tsx             # Responsive header, desktop nav, mobile bottom tab bar, live pending badge, Sign Out
+    │   ├── GuestBookingLookup.tsx   # Public read-only "Find My Booking" lookup (BK-XXXXXX + phone)
+    │   ├── StaffBookingDesk.tsx     # Manager/Admin desk: Reservations search/pay/check-in, Walk-In Booking, Court Blocks
     │   ├── ProtectedRoute.tsx       # Auth & role route guard, LoadingScreen, defaultRouteForRole()
     │   ├── MemberPassCard.tsx       # Digital membership card, QR code, copy ID, fullscreen QR modal, status banners
     │   ├── MemberBenefitsList.tsx   # Dual-variant benefits display ("preview" on /register, "pass" on /card)
@@ -213,17 +218,37 @@ Stores guest and member court reservations with server-computed pricing and paym
 | `startMinutes` / `endMinutes` | `number` | Whole-hour start (`480`–`1320`) and end (`540`–`1380`) |
 | `durationMinutes` | `number` | `60 \| 120 \| 180 \| 240` |
 | `userId` | `optional(id("users"))` | Linked `users._id` for signed-in users; omitted for guests |
-| `bookerName` / `bookerPhone` / `bookerEmail` | `string` / `optional(string)` | Contact snapshot from `users` or guest form |
+| `bookerName` / `bookerPhone` / `bookerPhoneNormalized` / `bookerEmail` | `string` / `optional(string)` | Contact snapshot + normalized digits phone for lookup & anti-spam caps |
 | `memberCode` | `optional(string)` | `PB-XXXXXX` snapshot for approved member bookings |
 | `pricingTier` | `"member" \| "non-member"` | Server-computed rate tier (`bookingPricingTierValidator`) |
 | `ratePerHour` / `totalAmount` / `currency` | `number` / `"PHP"` | Server-computed pricing snapshot |
 | `status` | `"pending_payment" \| "confirmed" \| "cancelled" \| "expired"` | Lifecycle status (`confirmed` directly for now) |
-| `paymentStatus` | `"unpaid" \| "pending" \| "paid" \| "failed" \| "refunded"` | Payment status (`unpaid` now; ready for online gateway) |
-| `paymentMethod` / `paymentProvider` / `paymentReference` / `holdExpiresAt` / `paidAt` | `optional(...)` | Payment metadata (`pay_at_court` now; gateway fields reserved) |
+| `paymentStatus` | `"unpaid" \| "pending" \| "paid" \| "failed" \| "refunded"` | Payment status (`unpaid` by default; `paid` triggers Resend receipt) |
+| `paymentMethod` / `paymentProvider` / `paymentReference` / `holdExpiresAt` / `paidAt` | `optional(...)` | Payment metadata (`pay_at_court`, `cash`, `gcash_desk`, `bank_transfer`; gateway fields reserved) |
+| `checkInStatus` / `checkedInAt` / `checkedInBy` | `optional(...)` | Front-desk attendance (`pending`, `checked_in`, `no_show`) |
+| `createdByStaffId` | `optional(id("users"))` | Set when staff creates a walk-in/phone booking on behalf of a player |
+| `receiptEmailId` / `receiptEmailSentAt` | `optional(string)` / `optional(number)` | `@convex-dev/resend` receipt tracking & duplicate prevention |
 | `cancelledAt` / `cancelledBy` | `optional(number)` / `optional(id("users"))` | Soft-cancellation audit metadata |
 | `createdAt` / `updatedAt` | `number` | Timestamps (ms) |
 
-**Indexes**: `by_bookingCode` (`[bookingCode]`), `by_courtId_and_date` (`[courtId, date]`), `by_date_and_startMinutes` (`[date, startMinutes]`), `by_userId_and_date` (`[userId, date]`), `by_status_and_date` (`[status, date]`).
+**Indexes**: `by_bookingCode` (`[bookingCode]`), `by_courtId_and_date` (`[courtId, date]`), `by_date_and_startMinutes` (`[date, startMinutes]`), `by_userId_and_date` (`[userId, date]`), `by_bookerPhoneNormalized_and_date` (`[bookerPhoneNormalized, date]`), `by_status_and_date` (`[status, date]`).
+
+### `courtBlocks` Table
+Stores single-date and recurring weekly court blocks (Open Play, Maintenance, Tournament, Private Event).
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `title` | `string` | Display label shown on the slot picker rail (2–60 chars) |
+| `reason` | `"open_play" \| "maintenance" \| "tournament" \| "private_event"` | Block category (`courtBlockReasonValidator`) |
+| `courtTarget` | `"court-1" \| "court-2" \| "both"` | Affected court(s) (`courtBlockTargetValidator`) |
+| `scheduleType` | `"single" \| "weekly"` | One-off date or recurring weekly days (`courtBlockScheduleTypeValidator`) |
+| `date` | `optional(string)` | `"YYYY-MM-DD"` when `scheduleType === "single"` |
+| `daysOfWeek` | `optional(array(number))` | `0` (Sun) through `6` (Sat) when `scheduleType === "weekly"` |
+| `startMinutes` / `endMinutes` | `number` | Whole-hour bounds within `480`–`1380` |
+| `isActive` | `boolean` | Controls whether block actively hides slots |
+| `createdBy` / `createdAt` / `updatedAt` | `id("users")` / `number` | Staff creator and timestamps |
+
+**Indexes**: `by_isActive_and_scheduleType` (`[isActive, scheduleType]`), `by_date` (`[date]`).
 
 ---
 
@@ -252,12 +277,20 @@ Stores guest and member court reservations with server-computed pricing and paym
 | `benefits` | `seedStarterBenefits` | `mutation` | Approved Manager/Admin | Inserts 4 default pickleball perks if `memberBenefits` is empty |
 | `benefits` | `seedStarterBenefitsInternal` | `internalMutation` | CLI only | CLI equivalent for seeding the 4 starter benefits |
 | `bookings` | `listCourts` | `query` | Public | Lists active courts ordered by `sortOrder` (falls back to default Court 1 & Court 2 until seeded) |
-| `bookings` | `listAvailability` | `query` | Public | Privacy-safe busy intervals for a date range (max 14 days); marks caller's own slots without exposing other players' PII |
+| `bookings` | `listAvailability` | `query` | Public | Privacy-safe busy intervals (bookings + expanded active `courtBlocks`) for up to 14 days; never exposes other players' PII |
 | `bookings` | `listMyBookings` | `query` | Authenticated | Lists the currently signed-in user's reservations |
 | `bookings` | `listBookingsByDate` | `query` | Approved Manager/Admin | Lists all bookings for a date with full player contact details and payment/status info |
-| `bookings` | `createBooking` | `mutation` | Public (guests & signed-in) | Validates hourly bounds/overlap in Manila UTC+8, computes Php 400/450 pricing server-side, stores confirmed/unpaid booking |
-| `bookings` | `cancelBooking` | `mutation` | Owner or Approved Manager/Admin | Soft-cancels an active reservation (`status: "cancelled"`), immediately releasing the slot |
+| `bookings` | `listDeskBookings` | `query` | Approved Manager/Admin | Date schedule or search by `BK-XXXXXX`, name, phone, or `PB` code + summary counts |
+| `bookings` | `searchApprovedMembers` | `query` | Approved Manager/Admin | Lists approved members for staff walk-in booking lookup |
+| `bookings` | `createBooking` | `mutation` | Public (guests & signed-in) | Enforces 14d/7d windows, rate limits, 2-booking & 4h/day caps, court blocks, overlap, and Php 400/450 pricing server-side |
+| `bookings` | `createStaffBooking` | `mutation` | Approved Manager/Admin | Books for walk-in guest (`Php 450/hr`) or approved member (`Php 400/hr`) with optional immediate Cash/GCash payment + Resend receipt |
+| `bookings` | `markBookingPayment` | `mutation` | Approved Manager/Admin | Marks booking `paid` (Cash/GCash/Bank) or `unpaid`; auto-sends Resend receipt email once when confirmed + paid |
+| `bookings` | `resendBookingReceipt` | `mutation` | Approved Manager/Admin | Manually resends a confirmed + paid booking's receipt email via Resend |
+| `bookings` | `updateCheckInStatus` | `mutation` | Approved Manager/Admin | Records front-desk attendance (`checked_in`, `no_show`, `pending`) |
+| `bookings` | `lookupGuestBooking` | `mutation` | Public (rate-limited) | Read-only guest lookup by `BK-XXXXXX` + normalized phone number |
+| `bookings` | `cancelBooking` | `mutation` | Owner (>=2h) or Approved Manager/Admin | Soft-cancels an active reservation (`status: "cancelled"`), enforcing 2-hour cutoff for players |
 | `bookings` | `seedDefaultCourtsInternal` | `internalMutation` | CLI only | Idempotently seeds `Court 1` and `Court 2` in `courts` |
+| `courtBlocks` | `listCourtBlocks`, `createCourtBlock`, `toggleCourtBlock`, `deleteCourtBlock` | `query` / `mutation` | Approved Manager/Admin | CRUD and pause/resume for single-date and recurring weekly court blocks |
 | `seed` | `createInitialAdmin` | `internalMutation` | CLI only | Bootstraps the first approved `admin` account (fails if one already exists) |
 
 ---
@@ -301,15 +334,15 @@ Stores guest and member court reservations with server-computed pricing and paym
   - **Create Account**: Visual role selector (`Member`, `Manager`, `Admin`) + profile & initial password fields. Admin-created accounts are immediately `approved`, assigned a unique `PB-XXXXXX` ID, and confirmed via a summary banner.
   - **All Accounts**: Club-wide user directory with role filter pills (`All`, `Members`, `Managers`, `Admins`) + counts and instant search across name, `@username`, email, phone, and `memberCode`.
 
-### 7.6 Public Court Booking (`/book`)
-- Publicly accessible to both guests and signed-in users; authenticated users view it inside `AppShell` while guests get a matching public header with Sign In (`/login?next=/book`) and Register links.
-- Backed by Convex (`courts` and `bookings` tables) with real-time slot availability (`api.bookings.listAvailability`), transactional overlap prevention, and Asia/Manila (UTC+8) server-side past-hour enforcement.
-- Supports **Court 1** and **Court 2**, bookable in whole-hour increments (`1 hr`, `2 hrs`, `3 hrs`, `4 hrs`) from **8:00 AM to 11:00 PM** across a 7-day rolling window using an adapted Kokonut UI `SlotPicker` (`src/components/kokonutui/slot-picker.tsx`).
-- **Server-Enforced Tiered Pricing**: Approved signed-in accounts automatically receive the **Php 400/hr** member rate with pre-filled profile details linked via `userId`; guests and pending/rejected accounts pay the **Php 450/hr** non-member rate.
-- **Role-Aware Reservations Panel**: Approved Managers/Admins see full daily bookings across both courts with staff cancel; signed-in members see and can cancel their own reservations; public guests see privacy-safe `"Booked"` availability and their current-session confirmation receipts (`BK-XXXXXX`).
+### 7.6 Public Court Booking & Staff Desk (`/book`)
+- Publicly accessible to guests and signed-in members; approved **Managers & Admins** visiting `/book` are taken directly to the **Court Staff Desk** (they do not self-book—`api.bookings.createBooking` also rejects manager/admin callers server-side since staff use Walk-In Booking or Court Blocks).
+- Backed by Convex (`courts`, `bookings`, `courtBlocks`, `@convex-dev/rate-limiter`, `@convex-dev/resend`) with real-time availability (`api.bookings.listAvailability`), transactional overlap prevention, and Asia/Manila (UTC+8) server-side time checks.
+- **Tiered Windows & Pricing**: Approved signed-in members receive **Php 400/hr** pricing and a **14-day** advance window (with 2-week switcher in `SlotPicker`); guests and pending/rejected accounts pay **Php 450/hr** with a **7-day** advance window.
+- **Guardrails & Self-Service**: Per-player/phone caps (**max 2 active upcoming bookings**, **4 hrs/day**), rate-limited guest bookings & read-only **"Find My Booking"** (`BK-XXXXXX` + phone), **2-hour player cancellation cutoff**, 1-click **Copy Details** & **Add to Calendar (`.ics`)**, and automated **Resend email receipts** once a booking is confirmed and paid.
+- **Court Staff Desk (`/book` for Manager/Admin)**: 3-tab desk workspace for **Reservations** (date & search, Mark Paid Cash/GCash, Resend Receipt, Check-In, No-Show, Cancel override), **Walk-In Booking** (guest or approved member lookup), and **Court Blocks** (single-date or weekly recurring Open Play / maintenance / tournament blocks).
 
 ### 7.7 Responsive Navigation & PWA Setup
-- `AppShell` renders role-appropriate links (`Accounts` for admin, `Approvals` + `Benefits` for manager/admin, `Book` + `My Pass` for all roles) as top navigation pills on desktop (`lg:`) and a fixed bottom tab bar with iOS safe-area insets on mobile/tablet.
+- `AppShell` renders role-appropriate links (`Accounts` for admin, `Approvals` + `Benefits` + `Desk` for manager/admin, `Book` for members, `My Pass` for all roles) as top navigation pills on desktop (`lg:`) and a fixed bottom tab bar with iOS safe-area insets on mobile/tablet.
 - Configured with `public/manifest.webmanifest` (`display: "standalone"`, `theme_color: "#065f46"`) and iOS web-app meta tags in `index.html`.
 
 ---

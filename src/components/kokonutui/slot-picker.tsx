@@ -5,7 +5,7 @@
  * Customized for Kolpi Pickleball Club hourly court bookings (8:00 AM – 11:00 PM).
  */
 
-import { ArrowRight, Clock, Globe } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Clock, Globe } from "lucide-react";
 import {
   AnimatePresence,
   motion,
@@ -136,64 +136,114 @@ function DayStrip({
   spring: Transition;
   layoutId: string;
 }) {
+  const PAGE_SIZE = 7;
+  const totalPages = Math.max(1, Math.ceil(days.length / PAGE_SIZE));
+  const currentPage = Math.min(totalPages - 1, Math.floor(active / PAGE_SIZE));
+  const pageStart = currentPage * PAGE_SIZE;
+  const visibleDays = days.slice(pageStart, pageStart + PAGE_SIZE);
+
+  const jumpToPage = (nextPage: number) => {
+    const clamped = Math.max(0, Math.min(totalPages - 1, nextPage));
+    const startIdx = clamped * PAGE_SIZE;
+    const slice = days.slice(startIdx, startIdx + PAGE_SIZE);
+    const firstOpenOffset = slice.findIndex(
+      (d) => getValidStartTimes(d, minutes, stepMinutes).length > 0,
+    );
+    onPick(startIdx + (firstOpenOffset >= 0 ? firstOpenOffset : 0));
+  };
+
+  const firstVisible = visibleDays[0];
+  const lastVisible = visibleDays[visibleDays.length - 1];
+
   return (
-    <div
-      className="mt-4 grid gap-1"
-      style={{
-        gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))`,
-      }}
-    >
-      {days.map((d, i) => {
-        const date = parseIso(d.date);
-        const full = getValidStartTimes(d, minutes, stepMinutes).length === 0;
-        const openHours = countAvailableHours(d);
-        return (
+    <div className="mt-4">
+      {totalPages > 1 && firstVisible && lastVisible && (
+        <div className="mb-2 flex items-center justify-between gap-2">
           <button
-            aria-label={`${longDate(d.date)}, ${full ? "no slots available" : `${openHours} hours free`}`}
-            aria-pressed={i === active}
-            className={cn(
-              "relative flex flex-col items-center rounded-2xl px-1 py-2 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed",
-              i !== active && !full && "hover:bg-slate-50",
-            )}
-            disabled={full}
-            key={d.date}
-            onClick={() => onPick(i)}
             type="button"
+            disabled={currentPage === 0}
+            onClick={() => jumpToPage(currentPage - 1)}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {i === active && (
-              <motion.span
-                className="absolute inset-0 rounded-2xl border-2 border-emerald-600 bg-emerald-50/60"
-                layoutId={layoutId}
-                transition={spring}
-              />
-            )}
-            <span className="relative z-10 text-[11px] font-medium text-slate-500">
-              {WEEKDAY[date.getUTCDay()]}
-            </span>
-            <span
-              className={cn(
-                "relative z-10 text-base font-bold tabular-nums leading-tight sm:text-lg",
-                full ? "text-slate-300" : "text-slate-900",
-              )}
-            >
-              {date.getUTCDate()}
-            </span>
-            <span
-              className={cn(
-                "relative z-10 text-[10px] font-semibold tabular-nums leading-[14px]",
-                full ? "text-slate-400" : "text-emerald-700",
-              )}
-            >
-              {full ? "Full" : `${openHours}h`}
-            </span>
+            <ChevronLeft className="size-3.5" />
+            Prev
           </button>
-        );
-      })}
+          <span className="text-[11px] font-semibold text-slate-500">
+            Week {currentPage + 1} of {totalPages} ·{" "}
+            {longDate(firstVisible.date).split(", ")[1]} –{" "}
+            {longDate(lastVisible.date).split(", ")[1]}
+          </span>
+          <button
+            type="button"
+            disabled={currentPage >= totalPages - 1}
+            onClick={() => jumpToPage(currentPage + 1)}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Next
+            <ChevronRight className="size-3.5" />
+          </button>
+        </div>
+      )}
+
+      <div
+        className="grid gap-1"
+        style={{
+          gridTemplateColumns: `repeat(${visibleDays.length}, minmax(0, 1fr))`,
+        }}
+      >
+        {visibleDays.map((d, offset) => {
+          const i = pageStart + offset;
+          const date = parseIso(d.date);
+          const full = getValidStartTimes(d, minutes, stepMinutes).length === 0;
+          const openHours = countAvailableHours(d);
+          return (
+            <button
+              aria-label={`${longDate(d.date)}, ${full ? "no slots available" : `${openHours} hours free`}`}
+              aria-pressed={i === active}
+              className={cn(
+                "relative flex flex-col items-center rounded-2xl px-1 py-2 outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed",
+                i !== active && !full && "hover:bg-slate-50",
+              )}
+              disabled={full}
+              key={d.date}
+              onClick={() => onPick(i)}
+              type="button"
+            >
+              {i === active && (
+                <motion.span
+                  className="absolute inset-0 rounded-2xl border-2 border-emerald-600 bg-emerald-50/60"
+                  layoutId={layoutId}
+                  transition={spring}
+                />
+              )}
+              <span className="relative z-10 text-[11px] font-medium text-slate-500">
+                {WEEKDAY[date.getUTCDay()]}
+              </span>
+              <span
+                className={cn(
+                  "relative z-10 text-base font-bold tabular-nums leading-tight sm:text-lg",
+                  full ? "text-slate-300" : "text-slate-900",
+                )}
+              >
+                {date.getUTCDate()}
+              </span>
+              <span
+                className={cn(
+                  "relative z-10 text-[10px] font-semibold tabular-nums leading-[14px]",
+                  full ? "text-slate-400" : "text-emerald-700",
+                )}
+              >
+                {full ? "Full" : `${openHours}h`}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }
 
-/** A booked court slot or past/closed hours on the day rail. */
+/** A booked court slot, club block (Open Play/Maintenance), or past hours on the rail. */
 function Blocked({
   span,
   from,
@@ -203,17 +253,20 @@ function Blocked({
   span: Span;
   from: number;
   label?: string;
-  kind?: "booked" | "past";
+  kind?: "booked" | "past" | "block";
 }) {
   const height = (span[1] - span[0]) * PX;
   const isBooked = kind === "booked";
+  const isBlock = kind === "block";
   return (
     <div
       className={cn(
         "pointer-events-none absolute inset-x-0 overflow-hidden",
-        isBooked
-          ? "rounded-lg border border-amber-200/90 bg-amber-50/90 text-amber-200/80"
-          : "rounded-lg border border-slate-200/70 bg-slate-100/80 text-slate-200",
+        isBlock
+          ? "rounded-lg border border-indigo-200/90 bg-indigo-50/90 text-indigo-200/80"
+          : isBooked
+            ? "rounded-lg border border-amber-200/90 bg-amber-50/90 text-amber-200/80"
+            : "rounded-lg border border-slate-200/70 bg-slate-100/80 text-slate-200",
       )}
       style={{
         top: (span[0] - from) * PX + 1,
@@ -225,9 +278,11 @@ function Blocked({
         <span
           className={cn(
             "absolute top-1.5 left-2 rounded px-1.5 py-0.5 text-[10px] font-semibold leading-3",
-            isBooked
-              ? "bg-amber-100/95 text-amber-800"
-              : "bg-slate-200/80 text-slate-500",
+            isBlock
+              ? "bg-indigo-100/95 text-indigo-800"
+              : isBooked
+                ? "bg-amber-100/95 text-amber-800"
+                : "bg-slate-200/80 text-slate-500",
           )}
         >
           {label}
@@ -705,7 +760,7 @@ export default function SlotPicker({
           <Globe aria-hidden className="size-3.5 text-slate-400" />
           {timezone}
         </span>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-1.5">
             <span className="size-2.5 rounded-sm bg-emerald-600" />
             Selected
@@ -713,6 +768,10 @@ export default function SlotPicker({
           <span className="inline-flex items-center gap-1.5">
             <span className="size-2.5 rounded-sm border border-amber-300 bg-amber-100" />
             Booked
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-2.5 rounded-sm border border-indigo-300 bg-indigo-100" />
+            Club Block
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="size-2.5 rounded-sm border border-slate-300 bg-slate-100" />

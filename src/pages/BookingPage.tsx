@@ -2,8 +2,11 @@ import { useConvexAuth, useMutation, useQuery } from "convex/react";
 import {
   BadgeCheck,
   CalendarDays,
+  CalendarPlus,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Info,
   Loader2,
   LogIn,
@@ -18,13 +21,14 @@ import { Link } from "react-router-dom";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { AppShell } from "../components/AppShell";
+import { GuestBookingLookup } from "../components/GuestBookingLookup";
 import SlotPicker, {
   type SelectedSlot,
 } from "../components/kokonutui/slot-picker";
+import { StaffBookingDesk } from "../components/StaffBookingDesk";
 import {
   type AvailabilitySlot,
   BOOKING_DURATIONS,
-  BOOKING_WINDOW_DAYS,
   type BookingReceipt,
   buildSlotDaysForCourt,
   calculateTotalPrice,
@@ -32,32 +36,23 @@ import {
   type CourtId,
   type CourtInfo,
   DEFAULT_COURTS,
+  downloadBookingIcs,
+  formatBookingCopyText,
   formatDurationHours,
   formatFullDateLabel,
   formatPhp,
   formatTimeRange,
   getCourtBySlug,
   getUpcomingDateKeys,
+  GUEST_ADVANCE_DAYS,
+  isWithinPlayerCancelCutoff,
   loadGuestSessionReceipts,
+  MEMBER_ADVANCE_DAYS,
+  paymentStatusLabel,
   resolvePricing,
   saveGuestSessionReceipts,
 } from "../lib/booking";
 import { extractErrorMessage } from "../lib/format";
-
-function paymentStatusLabel(paymentStatus: string): string {
-  switch (paymentStatus) {
-    case "paid":
-      return "Paid";
-    case "pending":
-      return "Payment Pending";
-    case "refunded":
-      return "Refunded";
-    case "failed":
-      return "Payment Failed";
-    default:
-      return "Pay at Court";
-  }
-}
 
 export function BookingPage() {
   const { isAuthenticated } = useConvexAuth();
@@ -68,27 +63,37 @@ export function BookingPage() {
 
   const isApprovedStaff = Boolean(
     currentUser &&
-    currentUser.status === "approved" &&
-    (currentUser.role === "manager" || currentUser.role === "admin"),
+      currentUser.status === "approved" &&
+      (currentUser.role === "manager" || currentUser.role === "admin"),
   );
+  const isApprovedMember = Boolean(
+    currentUser && currentUser.status === "approved",
+  );
+
+  const advanceWindowDays = isApprovedMember
+    ? MEMBER_ADVANCE_DAYS
+    : GUEST_ADVANCE_DAYS;
 
   const [now] = useState<Date>(() => new Date());
   const dateKeys = useMemo(
-    () => getUpcomingDateKeys(BOOKING_WINDOW_DAYS, now),
-    [now],
+    () => getUpcomingDateKeys(advanceWindowDays, now),
+    [advanceWindowDays, now],
   );
   const startDate = dateKeys[0];
   const endDate = dateKeys[dateKeys.length - 1];
 
-  // Live Convex subscriptions
-  const courtsQuery = useQuery(api.bookings.listCourts);
-  const availabilityQuery = useQuery(api.bookings.listAvailability, {
-    startDate,
-    endDate,
-  });
+  // Live Convex subscriptions (skipped for staff who use StaffBookingDesk directly)
+  const courtsQuery = useQuery(
+    api.bookings.listCourts,
+    isApprovedStaff ? "skip" : {},
+  );
+  const availabilityQuery = useQuery(
+    api.bookings.listAvailability,
+    isApprovedStaff ? "skip" : { startDate, endDate },
+  );
   const myBookingsQuery = useQuery(
     api.bookings.listMyBookings,
-    isAuthenticated ? {} : "skip",
+    isAuthenticated && !isApprovedStaff ? {} : "skip",
   );
 
   const [selectedCourt, setSelectedCourt] = useState<CourtId>("court-1");
@@ -97,16 +102,19 @@ export function BookingPage() {
       "court-1",
       [],
       now,
-      BOOKING_WINDOW_DAYS,
+      GUEST_ADVANCE_DAYS,
     );
     const firstWithOpen = initialDays.find((d) => countAvailableHours(d) > 0);
     return firstWithOpen?.date ?? startDate;
   });
 
-  const staffDayBookingsQuery = useQuery(
-    api.bookings.listBookingsByDate,
-    isApprovedStaff ? { date: selectedDate } : "skip",
-  );
+  // If advance window shrinks (e.g., on sign out), keep selectedDate inside range
+  useEffect(() => {
+    if (!dateKeys.includes(selectedDate)) {
+      setSelectedDate(dateKeys[0]);
+      setSelectedSlot(null);
+    }
+  }, [dateKeys, selectedDate]);
 
   const createBooking = useMutation(api.bookings.createBooking);
   const cancelBooking = useMutation(api.bookings.cancelBooking);
@@ -120,6 +128,7 @@ export function BookingPage() {
   const [submitting, setSubmitting] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [lastBooking, setLastBooking] = useState<BookingReceipt | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [guestReceipts, setGuestReceipts] = useState<BookingReceipt[]>(() =>
     loadGuestSessionReceipts(),
   );
@@ -147,21 +156,11 @@ export function BookingPage() {
     }));
   }, [courtsQuery]);
 
-  // Enhance availability labels with player first names only for approved staff on selectedDate
   const availabilitySlots: AvailabilitySlot[] = useMemo(() => {
     const base = availabilityQuery ?? [];
-    const staffMap = new Map<string, string>();
-    if (isApprovedStaff && staffDayBookingsQuery) {
-      for (const b of staffDayBookingsQuery) {
-        if (b.status === "confirmed" || b.status === "pending_payment") {
-          const first = b.bookerName.split(" ")[0] || b.bookerName;
-          staffMap.set(b._id, `Booked · ${first}`);
-        }
-      }
-    }
-
     return base.map((slot) => ({
       _id: slot._id,
+      kind: slot.kind,
       courtSlug: slot.courtSlug,
       date: slot.date,
       startMinutes: slot.startMinutes,
@@ -169,9 +168,9 @@ export function BookingPage() {
       status:
         slot.status === "pending_payment" ? "pending_payment" : "confirmed",
       isOwnBooking: slot.isOwnBooking,
-      label: staffMap.get(slot._id),
+      blockTitle: slot.blockTitle,
     }));
-  }, [availabilityQuery, isApprovedStaff, staffDayBookingsQuery]);
+  }, [availabilityQuery]);
 
   const activeCourtInfo = getCourtBySlug(courts, selectedCourt);
 
@@ -183,18 +182,18 @@ export function BookingPage() {
         "court-1",
         availabilitySlots,
         now,
-        BOOKING_WINDOW_DAYS,
+        advanceWindowDays,
         { openMinutes: c1.openMinutes, closeMinutes: c1.closeMinutes },
       ),
       "court-2": buildSlotDaysForCourt(
         "court-2",
         availabilitySlots,
         now,
-        BOOKING_WINDOW_DAYS,
+        advanceWindowDays,
         { openMinutes: c2.openMinutes, closeMinutes: c2.closeMinutes },
       ),
     };
-  }, [availabilitySlots, courts, now]);
+  }, [advanceWindowDays, availabilitySlots, courts, now]);
 
   const pricing = useMemo(
     () =>
@@ -211,6 +210,31 @@ export function BookingPage() {
 
   const activeCourtDays = daysByCourt[selectedCourt];
   const loadingAvailability = availabilityQuery === undefined;
+
+  // Approved Managers & Admins go directly to the Staff Desk (no self-booking)
+  if (isAuthenticated && currentUser && isApprovedStaff) {
+    return (
+      <AppShell
+        title="Court Staff Desk"
+        subtitle="Manage reservations, walk-in bookings, payments, check-ins, and court blocks"
+      >
+        <StaffBookingDesk />
+      </AppShell>
+    );
+  }
+
+  const handleCopyReceipt = async (
+    id: string,
+    receipt: Parameters<typeof formatBookingCopyText>[0],
+  ) => {
+    try {
+      await navigator.clipboard.writeText(formatBookingCopyText(receipt));
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   const handleCourtSwitch = (courtSlug: CourtId) => {
     if (courtSlug === selectedCourt) return;
@@ -308,33 +332,21 @@ export function BookingPage() {
     }
   };
 
-  const staffScheduleList = useMemo(() => {
-    if (!staffDayBookingsQuery) return [];
-    return staffDayBookingsQuery.filter(
-      (b) => scheduleScope === "all" || b.courtSlug === selectedCourt,
-    );
-  }, [scheduleScope, selectedCourt, staffDayBookingsQuery]);
+  const myActiveBookings = (myBookingsQuery ?? []).filter(
+    (b) => b.status === "confirmed" || b.status === "pending_payment",
+  );
 
-  const myActiveBookings = useMemo(() => {
-    if (!myBookingsQuery) return [];
-    return myBookingsQuery.filter(
-      (b) => b.status === "confirmed" || b.status === "pending_payment",
-    );
-  }, [myBookingsQuery]);
-
-  const guestReceiptsForDay = useMemo(() => {
-    return guestReceipts.filter(
-      (b) =>
-        b.date === selectedDate &&
-        (scheduleScope === "all" || b.courtSlug === selectedCourt),
-    );
-  }, [guestReceipts, scheduleScope, selectedCourt, selectedDate]);
+  const guestReceiptsForDay = guestReceipts.filter(
+    (b) =>
+      b.date === selectedDate &&
+      (scheduleScope === "all" || b.courtSlug === selectedCourt),
+  );
 
   const selectedTotal = selectedSlot
     ? calculateTotalPrice(selectedSlot.minutes, pricing.ratePerHour)
     : null;
 
-  const content = (
+  const bookingWorkspace = (
     <div className="space-y-6">
       {/* Pricing & Member Status Banner */}
       {pricing.status === "approved" && currentUser ? (
@@ -350,7 +362,7 @@ export function BookingPage() {
                   {formatPhp(activeCourtInfo.memberHourlyRate)}/hr
                 </p>
                 <span className="rounded-full bg-emerald-600/15 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                  Save {formatPhp(pricing.savingsPerHour)}/hr
+                  Save {formatPhp(pricing.savingsPerHour)}/hr · 14-day window
                 </span>
               </div>
               <p className="mt-0.5 text-xs text-emerald-800/90">
@@ -381,8 +393,8 @@ export function BookingPage() {
               </p>
               <p className="mt-0.5 text-xs text-amber-900/85">
                 {pricing.status === "pending"
-                  ? `Your membership is currently pending approval. The ${formatPhp(activeCourtInfo.memberHourlyRate)}/hr member rate unlocks automatically once a court manager approves your pass.`
-                  : `Your membership pass is not currently active. Standard ${formatPhp(activeCourtInfo.nonMemberHourlyRate)}/hr court rates apply.`}
+                  ? `Your membership is pending approval. The ${formatPhp(activeCourtInfo.memberHourlyRate)}/hr member rate and 14-day priority window unlock once approved.`
+                  : `Your membership pass is not currently active. Standard ${formatPhp(activeCourtInfo.nonMemberHourlyRate)}/hr rates and a 7-day booking window apply.`}
               </p>
             </div>
           </div>
@@ -408,9 +420,9 @@ export function BookingPage() {
                 </span>
               </p>
               <p className="mt-0.5 text-xs text-slate-500">
-                Book directly as a guest, or sign in with your approved club
-                account to unlock the{" "}
-                {formatPhp(activeCourtInfo.memberHourlyRate)}/hr member rate.
+                Showing next 7 days. Sign in with an approved club membership
+                for {formatPhp(activeCourtInfo.memberHourlyRate)}/hr rates and
+                14-day priority booking.
               </p>
             </div>
           </div>
@@ -453,7 +465,10 @@ export function BookingPage() {
                     {lastBooking.bookingCode}
                   </span>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                    {paymentStatusLabel(lastBooking.paymentStatus)}
+                    {paymentStatusLabel(
+                      lastBooking.paymentStatus,
+                      lastBooking.paymentMethod,
+                    )}
                   </span>
                 </div>
                 <p className="mt-1 text-sm text-slate-700">
@@ -480,6 +495,36 @@ export function BookingPage() {
                     {formatPhp(lastBooking.totalAmount)}
                   </span>
                 </p>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyReceipt(lastBooking._id, lastBooking)
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50"
+                  >
+                    {copiedId === lastBooking._id ? (
+                      <>
+                        <Check className="size-3.5 text-emerald-600" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="size-3.5" />
+                        Copy Details
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadBookingIcs(lastBooking)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-50"
+                  >
+                    <CalendarPlus className="size-3.5" />
+                    Add to Calendar (.ics)
+                  </button>
+                </div>
               </div>
             </div>
             <button
@@ -526,31 +571,35 @@ export function BookingPage() {
                     role="radio"
                     aria-checked={isSelected}
                     onClick={() => handleCourtSwitch(court.slug)}
-                    className={`group relative flex flex-col items-start rounded-2xl border p-4 text-left transition ${isSelected
+                    className={`group relative flex flex-col items-start rounded-2xl border p-4 text-left transition ${
+                      isSelected
                         ? "border-emerald-600 bg-emerald-50/70 shadow-sm ring-1 ring-emerald-600/20"
                         : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70"
-                      }`}
+                    }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <span
-                        className={`inline-flex items-center gap-1.5 text-sm font-bold ${isSelected ? "text-emerald-950" : "text-slate-900"
-                          }`}
+                        className={`inline-flex items-center gap-1.5 text-sm font-bold ${
+                          isSelected ? "text-emerald-950" : "text-slate-900"
+                        }`}
                       >
                         <MapPin
-                          className={`size-4 ${isSelected ? "text-emerald-600" : "text-slate-400"
-                            }`}
+                          className={`size-4 ${
+                            isSelected ? "text-emerald-600" : "text-slate-400"
+                          }`}
                         />
                         {court.name}
                       </span>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${loadingAvailability
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${
+                          loadingAvailability
                             ? "bg-slate-100 text-slate-400"
                             : openHours > 0
                               ? isSelected
                                 ? "bg-emerald-600 text-white"
                                 : "bg-emerald-50 text-emerald-700"
                               : "bg-slate-100 text-slate-500"
-                          }`}
+                        }`}
                       >
                         {loadingAvailability
                           ? "Syncing..."
@@ -575,7 +624,9 @@ export function BookingPage() {
                 2. Pick Date, Duration &amp; Hourly Slot
               </span>
               <span className="text-xs text-slate-500">
-                {loadingAvailability ? "Loading live slots..." : "Click or drag on rail"}
+                {loadingAvailability
+                  ? "Loading live slots..."
+                  : "Click or drag on rail"}
               </span>
             </div>
             <SlotPicker
@@ -615,10 +666,11 @@ export function BookingPage() {
                 3. Booking Summary
               </h2>
               <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${pricing.tier === "member"
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                  pricing.tier === "member"
                     ? "bg-emerald-100 text-emerald-800"
                     : "bg-slate-100 text-slate-700"
-                  }`}
+                }`}
               >
                 {pricing.tier === "member" ? "Member Rate" : "Non-Member Rate"}
               </span>
@@ -749,7 +801,7 @@ export function BookingPage() {
                         htmlFor="booking-guest-email"
                         className="block text-xs font-semibold text-slate-600"
                       >
-                        Email (Optional)
+                        Email (Optional — for paid receipt)
                       </label>
                       <input
                         id="booking-guest-email"
@@ -781,6 +833,9 @@ export function BookingPage() {
                     </>
                   )}
                 </button>
+                <p className="text-center text-[11px] text-slate-400">
+                  Max 2 active upcoming bookings · 4 hrs/day per player
+                </p>
               </form>
             ) : (
               <div className="mt-4 space-y-4">
@@ -799,7 +854,7 @@ export function BookingPage() {
                 <div className="rounded-2xl border border-slate-100 bg-slate-50/80 p-3.5 text-xs">
                   <p className="flex items-center gap-1.5 font-bold text-slate-800">
                     <Info className="size-3.5 text-emerald-700" />
-                    Hourly Court Rates
+                    Hourly Court Rates &amp; Rules
                   </p>
                   <div className="mt-2 space-y-1.5">
                     <div className="flex items-center justify-between">
@@ -818,13 +873,16 @@ export function BookingPage() {
                         {formatPhp(activeCourtInfo.nonMemberHourlyRate)} / hr
                       </span>
                     </div>
+                    <p className="border-t border-slate-200/70 pt-1.5 text-[11px] text-slate-500">
+                      Players can cancel up to 2 hours before start time.
+                    </p>
                   </div>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Role-Aware Reservations Card */}
+          {/* Reservations Card (Member vs Guest) */}
           <div className="rounded-3xl border border-slate-200/90 bg-white p-5 shadow-sm">
             {actionError && (
               <div
@@ -835,124 +893,7 @@ export function BookingPage() {
               </div>
             )}
 
-            {isApprovedStaff ? (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Court Schedule (Staff)
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      {formatFullDateLabel(selectedDate)}
-                    </p>
-                  </div>
-                  <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-[11px] font-semibold">
-                    <button
-                      type="button"
-                      onClick={() => setScheduleScope("court")}
-                      className={`rounded-lg px-2.5 py-1 transition ${scheduleScope === "court"
-                          ? "bg-white text-slate-900 shadow-sm"
-                          : "text-slate-500 hover:text-slate-800"
-                        }`}
-                    >
-                      {activeCourtInfo.name}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setScheduleScope("all")}
-                      className={`rounded-lg px-2.5 py-1 transition ${scheduleScope === "all"
-                          ? "bg-white text-slate-900 shadow-sm"
-                          : "text-slate-500 hover:text-slate-800"
-                        }`}
-                    >
-                      All Courts
-                    </button>
-                  </div>
-                </div>
-
-                {staffDayBookingsQuery === undefined ? (
-                  <p className="mt-4 rounded-2xl bg-slate-50 px-4 py-5 text-center text-xs text-slate-400">
-                    Loading court schedule...
-                  </p>
-                ) : staffScheduleList.length === 0 ? (
-                  <p className="mt-4 rounded-2xl bg-slate-50 px-4 py-5 text-center text-xs text-slate-500">
-                    No reservations yet for{" "}
-                    {scheduleScope === "court"
-                      ? activeCourtInfo.name
-                      : "either court"}{" "}
-                    on this day.
-                  </p>
-                ) : (
-                  <ul className="mt-3 space-y-2.5">
-                    {staffScheduleList.map((booking) => {
-                      const isActive =
-                        booking.status === "confirmed" ||
-                        booking.status === "pending_payment";
-                      return (
-                        <li
-                          key={booking._id}
-                          className={`flex items-start justify-between gap-3 rounded-2xl border p-3 ${isActive
-                              ? "border-slate-100 bg-slate-50/70"
-                              : "border-slate-100 bg-slate-50/40 opacity-65"
-                            }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                                {booking.courtName}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900 tabular-nums">
-                                {formatTimeRange(
-                                  booking.startMinutes,
-                                  booking.endMinutes,
-                                )}
-                              </span>
-                              {!isActive && (
-                                <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                                  Cancelled
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-1 truncate text-xs text-slate-700">
-                              <span className="font-semibold">
-                                {booking.bookerName}
-                              </span>{" "}
-                              · {booking.bookerPhone}
-                            </p>
-                            <p className="mt-0.5 text-[11px] text-slate-500">
-                              {formatPhp(booking.totalAmount)} (
-                              {booking.pricingTier === "member"
-                                ? `Member${booking.memberCode ? ` · ${booking.memberCode}` : ""}`
-                                : "Guest"}
-                              ) · {paymentStatusLabel(booking.paymentStatus)}
-                            </p>
-                            <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-                              Ref: {booking.bookingCode}
-                            </p>
-                          </div>
-                          {isActive && (
-                            <button
-                              type="button"
-                              disabled={cancellingId === booking._id}
-                              onClick={() => handleCancelBooking(booking._id)}
-                              aria-label={`Cancel booking ${booking.bookingCode}`}
-                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
-                            >
-                              {cancellingId === booking._id ? (
-                                <Loader2 className="size-3.5 animate-spin" />
-                              ) : (
-                                <Trash2 className="size-3.5" />
-                              )}
-                              Cancel
-                            </button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </>
-            ) : isAuthenticated && currentUser ? (
+            {isAuthenticated && currentUser ? (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <div>
@@ -978,50 +919,103 @@ export function BookingPage() {
                   </p>
                 ) : (
                   <ul className="mt-3 space-y-2.5">
-                    {myActiveBookings.map((booking) => (
-                      <li
-                        key={booking._id}
-                        className="flex items-start justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                              {booking.courtName}
-                            </span>
-                            <span className="text-xs font-bold text-slate-900">
-                              {formatFullDateLabel(booking.date)}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs font-semibold text-slate-800 tabular-nums">
-                            {formatTimeRange(
-                              booking.startMinutes,
-                              booking.endMinutes,
-                            )}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            {formatPhp(booking.totalAmount)} ·{" "}
-                            {paymentStatusLabel(booking.paymentStatus)}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-                            Ref: {booking.bookingCode}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={cancellingId === booking._id}
-                          onClick={() => handleCancelBooking(booking._id)}
-                          aria-label={`Cancel booking ${booking.bookingCode}`}
-                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                    {myActiveBookings.map((booking) => {
+                      const withinCutoff = isWithinPlayerCancelCutoff(
+                        booking.date,
+                        booking.startMinutes,
+                      );
+                      return (
+                        <li
+                          key={booking._id}
+                          className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3"
                         >
-                          {cancellingId === booking._id ? (
-                            <Loader2 className="size-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="size-3.5" />
-                          )}
-                          Cancel
-                        </button>
-                      </li>
-                    ))}
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  {booking.courtName}
+                                </span>
+                                <span className="text-xs font-bold text-slate-900">
+                                  {formatFullDateLabel(booking.date)}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-xs font-semibold text-slate-800 tabular-nums">
+                                {formatTimeRange(
+                                  booking.startMinutes,
+                                  booking.endMinutes,
+                                )}
+                              </p>
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                {formatPhp(booking.totalAmount)} ·{" "}
+                                {paymentStatusLabel(
+                                  booking.paymentStatus,
+                                  booking.paymentMethod,
+                                )}
+                              </p>
+                              <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                                Ref: {booking.bookingCode}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={
+                                withinCutoff || cancellingId === booking._id
+                              }
+                              onClick={() => handleCancelBooking(booking._id)}
+                              title={
+                                withinCutoff
+                                  ? "Cancellations close 2 hours before start time"
+                                  : `Cancel booking ${booking.bookingCode}`
+                              }
+                              aria-label={`Cancel booking ${booking.bookingCode}`}
+                              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-45"
+                            >
+                              {cancellingId === booking._id ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="size-3.5" />
+                              )}
+                              {withinCutoff ? "< 2h" : "Cancel"}
+                            </button>
+                          </div>
+
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200/60 pt-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyReceipt(String(booking._id), booking)
+                              }
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                            >
+                              {copiedId === String(booking._id) ? (
+                                <>
+                                  <Check className="size-3 text-emerald-600" />
+                                  Copied
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="size-3" />
+                                  Copy
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadBookingIcs(booking)}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                            >
+                              <CalendarPlus className="size-3" />
+                              .ics
+                            </button>
+                            {withinCutoff && (
+                              <span className="ml-auto text-[10px] text-slate-400">
+                                Contact desk to cancel
+                              </span>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </>
@@ -1040,20 +1034,22 @@ export function BookingPage() {
                     <button
                       type="button"
                       onClick={() => setScheduleScope("court")}
-                      className={`rounded-lg px-2.5 py-1 transition ${scheduleScope === "court"
+                      className={`rounded-lg px-2.5 py-1 transition ${
+                        scheduleScope === "court"
                           ? "bg-white text-slate-900 shadow-sm"
                           : "text-slate-500 hover:text-slate-800"
-                        }`}
+                      }`}
                     >
                       {activeCourtInfo.name}
                     </button>
                     <button
                       type="button"
                       onClick={() => setScheduleScope("all")}
-                      className={`rounded-lg px-2.5 py-1 transition ${scheduleScope === "all"
+                      className={`rounded-lg px-2.5 py-1 transition ${
+                        scheduleScope === "all"
                           ? "bg-white text-slate-900 shadow-sm"
                           : "text-slate-500 hover:text-slate-800"
-                        }`}
+                      }`}
                     >
                       All Courts
                     </button>
@@ -1093,7 +1089,11 @@ export function BookingPage() {
                           <span className="font-semibold text-slate-800">
                             {formatPhp(booking.totalAmount)}
                           </span>{" "}
-                          · {paymentStatusLabel(booking.paymentStatus)}
+                          ·{" "}
+                          {paymentStatusLabel(
+                            booking.paymentStatus,
+                            booking.paymentMethod,
+                          )}
                         </p>
                       </li>
                     ))}
@@ -1102,6 +1102,9 @@ export function BookingPage() {
               </>
             )}
           </div>
+
+          {/* Guest Read-Only Booking Lookup */}
+          {!currentUser && <GuestBookingLookup />}
         </div>
       </div>
     </div>
@@ -1113,7 +1116,7 @@ export function BookingPage() {
         title="Book a Court"
         subtitle="Select Court 1 or Court 2 and reserve hourly slots from 8:00 AM to 11:00 PM"
       >
-        {content}
+        {bookingWorkspace}
       </AppShell>
     );
   }
@@ -1172,7 +1175,7 @@ export function BookingPage() {
             11:00 PM
           </p>
         </div>
-        {content}
+        {bookingWorkspace}
       </main>
     </div>
   );
